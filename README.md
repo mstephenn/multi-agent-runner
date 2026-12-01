@@ -154,11 +154,13 @@ mar history --ui                         # replay the newest run in the web UI
 
 ## Reverse engineering goals
 
-A goal that asks to reverse engineer, decompile or disassemble something (or names Hopper, Ghidra or IDA) is planned around the optional [`rea`](https://github.com/morluto/rea) CLI. `rea` is not a dependency: install it yourself (`npm i -g rea-agents`); `mar` only checks that `rea --version` runs.
+A goal that asks to reverse engineer, decompile or disassemble something (or names Hopper, Ghidra or IDA) is planned around [REA](https://github.com/morluto/rea), our fork of which is the git submodule `vendor/rea` ([mstephenn/rea](https://github.com/mstephenn/rea)). `mar` runs the vendored copy when it is built, else a `rea` on `PATH` (`npm i -g rea-agents`), else it plans without REA and prints a note.
 
-- The planner is told to plan one `claude` researcher task per target that runs `rea` and reports evidence and limitations, with implementer tasks depending on it (or reading it through `needs` in a later phase) and building only from that evidence.
-- Researchers then get one extra tool, `Bash(rea:*)`: shell access limited to `rea` commands. Because that is a shell tool, such a researcher runs in its own worktree instead of the shared read-only one. Other roles and the existing deny list are unchanged.
-- Without `rea` installed, `mar` prints a note and plans as usual. Set `"reverseEngineering": "off"` to disable the feature.
+- The planner is told to plan one `claude` researcher task per target that runs REA and reports evidence and limitations, with implementer tasks depending on it (or reading it through `needs` in a later phase) and building only from that evidence.
+- Researchers then get one extra tool: shell access limited to the exact REA command (`Bash(node <repo>/vendor/rea/scripts/rea.mjs:*)` or `Bash(rea:*)`). Because that is a shell tool, such a researcher runs in its own worktree instead of the shared read-only one. Other roles and the deny list are unchanged.
+- Set `"reverseEngineering": "off"` in `.mar.json` to disable the feature.
+- The vendored copy exists in a checkout only: clone with `git clone --recurse-submodules` (or run `git submodule update --init --depth 1`), then `pnpm rea:build` (REA's own `npm ci && npm run build:cached`, Node `^22.23.4 || ^24.22.1`). An installed `mar` package does not ship it and uses `rea` on `PATH`. A checkout path containing spaces or other shell characters falls back to `PATH`.
+- Update REA: `git -C vendor/rea fetch upstream` after `git -C vendor/rea remote add upstream https://github.com/morluto/rea.git`, merge, push to the fork, then commit the new submodule pointer here.
 - Native analysis needs a Hopper, Ghidra or IDA provider on your machine; static JavaScript/Electron analysis does not. Analyse only software you are allowed to.
 
 ## Repository knowledge base

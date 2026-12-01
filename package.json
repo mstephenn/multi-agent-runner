@@ -6,6 +6,7 @@
   "scripts": {
     "test": "vitest run",
     "mar": "node packages/cli/bin/mar.mjs",
+    "rea:build": "cd vendor/rea && npm ci && npm run build:cached",
     "build": "pnpm --filter multi-agent-runner build",
     "pack:cli": "pnpm --filter multi-agent-runner build && cd packages/cli && npm pack --pack-destination ../..",
     "typecheck": "tsc --noEmit -p tsconfig.json && tsc --noEmit -p packages/ui/tsconfig.json",

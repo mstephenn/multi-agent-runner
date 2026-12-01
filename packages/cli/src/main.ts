@@ -6,11 +6,12 @@ import { setTimeout as delay } from "node:timers/promises";
 import { type Dag, type Role, type Runtime, type Tier } from "@mar/core";
 import { claudeAdapter, codexAdapter, type Adapter } from "@mar/adapters";
 import { Store, startServer } from "@mar/server";
-import { createWorkspaceWorktrees, createWorktrees, ensureMarExcluded, git, integrate as realIntegrate, planGoal, REA_TOOL, refreshKnowledge, redact, REPO_NAME, repoMap, resolveWorkspace, runDag as realRunDag, runPhases, usesSharedWorktree, wantsReverseEngineering, workspaceRepoMap, type IntegrationOutcome, type PhasePlanArgs, type PhaseRec, type PhaseStop, type Plan, type Worktrees, type WorkspaceRepo } from "@mar/orchestrator";
+import { createWorkspaceWorktrees, createWorktrees, ensureMarExcluded, git, integrate as realIntegrate, planGoal, reaTool, refreshKnowledge, redact, REPO_NAME, repoMap, resolveWorkspace, runDag as realRunDag, runPhases, usesSharedWorktree, wantsReverseEngineering, workspaceRepoMap, type IntegrationOutcome, type PhasePlanArgs, type PhaseRec, type PhaseStop, type Plan, type Worktrees, type WorkspaceRepo } from "@mar/orchestrator";
 import { effectiveMaxTotalTokens, loadConfig, loadWorkspaceConfig, type MarConfig, type RepoConfig } from "./config.js";
 import { ownershipRows, renderOwnershipWarnings, renderPhaseHeader, renderPhaseSummary, renderPlanTable, renderStop } from "./phaseOutput.js";
 import { renderAnswer, saveReports } from "./answer.js";
 import { nodeRunner, preflight, preflightWorkspace } from "./preflight.js";
+import { findRea } from "./rea.js";
 import { pendingFeatures } from "./features.js";
 import { ensureInitialCommit, initIfNoRepo } from "./bootstrap.js";
 import { runHistory, SIGNAL_DEBOUNCE_MS, type HistoryCli, type HistoryDeps } from "./history.js";
@@ -150,8 +151,8 @@ export function parseCli(argv: string[]): Cli {
 
 const WRITE_TOOLS = ["Read", "Glob", "Grep", "Edit", "Write", "Bash"];
 const READ_TOOLS = ["Read", "Glob", "Grep"];
-/** `rea`: reverse engineering is on, so researchers may also run `rea` (and nothing else in the shell). */
-const toolsFor = (role: Role, rea = false) => (role === "implementer" || role === "tester" ? WRITE_TOOLS : rea && role === "researcher" ? [...READ_TOOLS, REA_TOOL] : READ_TOOLS);
+/** `rea`: the command that runs REA when reverse engineering is on; researchers may then run it (and nothing else in the shell). */
+const toolsFor = (role: Role, rea?: string) => (role === "implementer" || role === "tester" ? WRITE_TOOLS : rea && role === "researcher" ? [...READ_TOOLS, reaTool(rea)] : READ_TOOLS);
 
 /** Cheap JSON-repair call: low-tier claude, read-only tools; input is redacted before it is sent. */
 export const MAX_REPAIR_INPUT = 20_000;
@@ -211,16 +212,16 @@ export interface ExecuteOpts {
   workspace?: { repos: readonly WorkspaceRepo[]; repoConfigs: Record<string, RepoConfig> };
   /** Prints progress lines (phase headers and plan tables). Default: silent. */
   log?: (line: string) => void;
-  /** Test seam: whether the `rea` CLI is installed (default: `rea --version` runs). */
-  reaInstalled?: () => Promise<boolean>;
+  /** Test seam: the command that runs REA, or undefined when it is unavailable (default: the vendored copy, else `rea` on PATH). */
+  reaCommand?: () => Promise<string | undefined>;
 }
 
 export type { IntegrationOutcome };
 export interface ExecuteResult {
   runId: string; results: Record<string, string>; integration?: IntegrationOutcome;
   phases: PhaseRec[]; remaining: string; complete: boolean; stop?: PhaseStop;
-  /** Researchers were given the `rea` tool (see `reverseEngineering` in .mar.json). */
-  reverseEngineering: boolean;
+  /** The command researchers were allowed to run REA with (see `reverseEngineering` in .mar.json); absent when off or unavailable. */
+  reaCommand?: string;
 }
 
 export async function executeRun(o: ExecuteOpts): Promise<ExecuteResult> {
@@ -237,10 +238,10 @@ export async function executeRun(o: ExecuteOpts): Promise<ExecuteResult> {
     catch (e) { log(`Knowledge refresh failed: ${redact(e instanceof Error ? e.message : String(e))}`); }
   }
   // Reverse engineering: a goal that asks for it is planned around the `rea` CLI, when installed.
-  let rea = false;
+  let rea: string | undefined;
   if (config.reverseEngineering === "auto" && wantsReverseEngineering(goal)) {
-    rea = await (o.reaInstalled ?? (async () => (await nodeRunner(repo)("rea", ["--version"])).code === 0))();
-    log(rea ? "Note: the goal looks like reverse engineering; researchers may run the `rea` CLI." : "Note: the goal looks like reverse engineering, but the `rea` CLI is not installed (see https://github.com/morluto/rea); planning without it.");
+    rea = await (o.reaCommand ?? (() => findRea(dirname(fileURLToPath(import.meta.url)), nodeRunner(repo))))();
+    log(rea ? `Note: the goal looks like reverse engineering; researchers may run REA (\`${rea}\`).` : "Note: the goal looks like reverse engineering, but REA is not available (build vendor/rea or install rea-agents); planning without it.");
   }
   const tools = (role: Role) => toolsFor(role, rea);
   const ws = o.workspace;
@@ -274,7 +275,7 @@ export async function executeRun(o: ExecuteOpts): Promise<ExecuteResult> {
         goal, repoMap: map, cwd: repo, signal: o.signal, phase: a.phase, maxTasks: a.maxTasks, previousRemaining: a.previousRemaining,
         history: a.history, useCases: a.useCases, ...(a.recovery ? { recovery: true } : {}), takenIds: a.takenIds, externalIds: a.externalIds, onUsage: a.onUsage,
         ...(ws ? { workspace: ws.repos.map((r) => r.name) } : {}),
-        ...(rea ? { reverseEngineering: true } : {}),
+        ...(rea ? { reaCommand: rea } : {}),
       };
       try { return await planGoal({ ...common, adapter: adapters.claude, model: config.plannerModel }); }
       catch (claudeError) {
@@ -345,7 +346,7 @@ export async function executeRun(o: ExecuteOpts): Promise<ExecuteResult> {
         if (p.remaining) log(`Remaining after this phase: ${sanitizeForTerminal(redact(p.remaining)).replace(/\s+/g, " ")}`);
       },
     });
-    return { runId, results: out.results, ...(out.integration ? { integration: out.integration } : {}), phases: out.phases, remaining: out.remaining, complete: out.complete, reverseEngineering: rea, ...(out.stop ? { stop: out.stop } : {}) };
+    return { runId, results: out.results, ...(out.integration ? { integration: out.integration } : {}), phases: out.phases, remaining: out.remaining, complete: out.complete, ...(rea ? { reaCommand: rea } : {}), ...(out.stop ? { stop: out.stop } : {}) };
   } catch (e) {
     // Never leave a task `running` after an unexpected scheduler failure.
     for (const s of store.taskStatuses(runId)) if (s.status === "running") store.setTaskStatus(runId, s.task_id, "failed", "run crashed");
@@ -603,7 +604,7 @@ export async function runMain(argv: string[], deps: MainDeps = {}): Promise<numb
       const byId = new Map(p.dag.tasks.map((t) => [t.id, t]));
       const summaryRows = p.dag.tasks.map((t) => {
         const st = results[t.id] ?? status.get(t.id) ?? "not-run";
-        const noBranch = sharedOn && usesSharedWorktree(t, byId, (r) => toolsFor(r, out.reverseEngineering));
+        const noBranch = sharedOn && usesSharedWorktree(t, byId, (r) => toolsFor(r, out.reaCommand));
         const plain = `mar/${runId}/${t.id}`;
         const branch = noBranch ? "(shared read-only worktree, no branch)" : workspace ? `${t.repo ?? "?"}:${plain}` : plain;
         if (!noBranch) anyBranch = true;

@@ -16,7 +16,7 @@ const script = (i: { taskId: string }): AgentEvent[] => i.taskId === "planner"
   ? [{ type: "result", text: JSON.stringify(plan) }]
   : [{ type: "result", text: JSON.stringify({ summary: "done", filesChanged: [], decisions: [], openQuestions: [] }) }];
 
-const run = async (goal: string, over: { rea?: boolean; config?: object } = {}) => {
+const run = async (goal: string, over: { rea?: string; config?: object } = {}) => {
   const repo = mkdtempSync(join(tmpdir(), "mar-rea-")); roots.push(repo);
   execFileSync("git", ["init", "-q"], { cwd: repo });
   const store = new Store(":memory:");
@@ -24,7 +24,7 @@ const run = async (goal: string, over: { rea?: boolean; config?: object } = {}) 
   const logs: string[] = [];
   const out = await executeRun({
     goal, repo, store, config: { ...loadConfig(repo), ...over.config }, adapters: { claude: f.adapter, codex: f.adapter },
-    worktrees: wt, repoMapFn: () => "a.ts", log: (l) => logs.push(l), reaInstalled: async () => over.rea ?? true,
+    worktrees: wt, repoMapFn: () => "a.ts", log: (l) => logs.push(l), reaCommand: async () => ("rea" in over ? over.rea : "rea"),
   });
   return { out, calls: f.calls, logs };
 };
@@ -34,27 +34,34 @@ const worker = (c: { taskId: string }[]) => c.find((x) => x.taskId === "p1-re") 
 describe("reverse engineering goals", () => {
   it("adds the rea rules to the planner prompt and the rea tool to researchers", async () => {
     const { out, calls, logs } = await run("reverse engineer how the Notes app does search");
-    expect(out.reverseEngineering).toBe(true);
+    expect(out.reaCommand).toBe("rea");
     expect(planner(calls).prompt).toMatch(/Reverse engineering: this goal needs understanding/);
     expect(worker(calls).allowedTools).toEqual(["Read", "Glob", "Grep", "Bash(rea:*)"]);
-    expect(logs.join("\n")).toMatch(/may run the `rea` CLI/);
+    expect(logs.join("\n")).toMatch(/may run REA/);
   });
   it("plans as usual, with a note, when rea is not installed", async () => {
-    const { out, calls, logs } = await run("reverse engineer the updater", { rea: false });
-    expect(out.reverseEngineering).toBe(false);
+    const { out, calls, logs } = await run("reverse engineer the updater", { rea: undefined });
+    expect(out.reaCommand).toBeUndefined();
     expect(planner(calls).prompt).not.toMatch(/Reverse engineering: this goal/);
     expect(worker(calls).allowedTools).toEqual(["Read", "Glob", "Grep"]);
-    expect(logs.join("\n")).toMatch(/`rea` CLI is not installed/);
+    expect(logs.join("\n")).toMatch(/REA is not available/);
   });
   it("does nothing for ordinary goals", async () => {
     const { out, calls, logs } = await run("add input validation to the signup form");
-    expect(out.reverseEngineering).toBe(false);
+    expect(out.reaCommand).toBeUndefined();
     expect(planner(calls).prompt).not.toMatch(/Reverse engineering: this goal/);
     expect(logs.join("\n")).not.toMatch(/reverse engineering/i);
   });
+  it("uses the vendored command for the tool and the planner prompt", async () => {
+    const cmd = "node /x/vendor/rea/scripts/rea.mjs";
+    const { out, calls } = await run("reverse engineer the updater", { rea: cmd });
+    expect(out.reaCommand).toBe(cmd);
+    expect(planner(calls).prompt).toContain(`${cmd} --help`);
+    expect(worker(calls).allowedTools).toEqual(["Read", "Glob", "Grep", `Bash(${cmd}:*)`]);
+  });
   it('"reverseEngineering": "off" disables it', async () => {
     const { out, calls } = await run("reverse engineer the updater", { config: { reverseEngineering: "off" } });
-    expect(out.reverseEngineering).toBe(false);
+    expect(out.reaCommand).toBeUndefined();
     expect(worker(calls).allowedTools).toEqual(["Read", "Glob", "Grep"]);
   });
 });

@@ -1,6 +1,6 @@
 import { describe, it, expect } from "vitest";
 import type { TaskSpec } from "@mar/core";
-import { REA_TOOL, REVERSE_ENGINEERING_RULES, wantsReverseEngineering } from "../src/reverse.js";
+import { reaTool, reverseEngineeringRules, wantsReverseEngineering } from "../src/reverse.js";
 import { usesSharedWorktree } from "../src/readonly.js";
 
 describe("wantsReverseEngineering", () => {
@@ -21,16 +21,20 @@ describe("wantsReverseEngineering", () => {
 });
 
 describe("REA tool", () => {
-  it("allows only the rea command", () => { expect(REA_TOOL).toBe("Bash(rea:*)"); });
-  it("rules point researchers at rea and tell implementers to build from its evidence", () => {
-    expect(REVERSE_ENGINEERING_RULES).toMatch(/researcher/);
-    expect(REVERSE_ENGINEERING_RULES).toMatch(/rea analyze-javascript-application/);
-    expect(REVERSE_ENGINEERING_RULES).toMatch(/evidence/);
+  it("allows only the given command", () => {
+    expect(reaTool()).toBe("Bash(rea:*)");
+    expect(reaTool("node /x/vendor/rea/scripts/rea.mjs")).toBe("Bash(node /x/vendor/rea/scripts/rea.mjs:*)");
+  });
+  it("rules name the command and tell implementers to build from the evidence", () => {
+    const r = reverseEngineeringRules("node /x/rea.mjs");
+    expect(r).toMatch(/researcher/);
+    expect(r).toMatch(/node \/x\/rea\.mjs analyze-javascript-application/);
+    expect(r).toMatch(/evidence/);
   });
   it("a researcher whose tools include a restricted Bash never shares the read-only worktree", () => {
     const t = { id: "r", role: "researcher", runtime: "claude", tier: "low", goal: "g", dependsOn: [], needs: [] } as unknown as TaskSpec;
     const m = new Map([[t.id, t]]);
     expect(usesSharedWorktree(t, m, () => ["Read", "Glob", "Grep"])).toBe(true);
-    expect(usesSharedWorktree(t, m, () => ["Read", "Glob", "Grep", REA_TOOL])).toBe(false);
+    expect(usesSharedWorktree(t, m, () => ["Read", "Glob", "Grep", reaTool()])).toBe(false);
   });
 });
