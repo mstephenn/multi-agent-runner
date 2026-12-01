@@ -152,6 +152,15 @@ mar history --ui                         # replay the newest run in the web UI
 - The event server binds `127.0.0.1` only and rejects requests whose `Host` or `Origin` is not loopback on the configured port.
 - Residual risk: this is defence in depth, not a sandbox. Bash is not OS-sandboxed and can read files outside the worktree (for example `~/.ssh` or other repos). For real isolation run `mar` in a container or VM.
 
+## Reverse engineering goals
+
+A goal that asks to reverse engineer, decompile or disassemble something (or names Hopper, Ghidra or IDA) is planned around the optional [`rea`](https://github.com/morluto/rea) CLI. `rea` is not a dependency: install it yourself (`npm i -g rea-agents`); `mar` only checks that `rea --version` runs.
+
+- The planner is told to plan one `claude` researcher task per target that runs `rea` and reports evidence and limitations, with implementer tasks depending on it (or reading it through `needs` in a later phase) and building only from that evidence.
+- Researchers then get one extra tool, `Bash(rea:*)`: shell access limited to `rea` commands. Because that is a shell tool, such a researcher runs in its own worktree instead of the shared read-only one. Other roles and the existing deny list are unchanged.
+- Without `rea` installed, `mar` prints a note and plans as usual. Set `"reverseEngineering": "off"` to disable the feature.
+- Native analysis needs a Hopper, Ghidra or IDA provider on your machine; static JavaScript/Electron analysis does not. Analyse only software you are allowed to.
+
 ## Repository knowledge base
 
 `mar` keeps a small, repo-derived knowledge base (KB) so planners and workers do not have to rediscover the project on every run. It is on by default; set `"kbEnabled": false` in `.mar.json` to turn it off.
@@ -197,6 +206,7 @@ Optional file in the repo root. Unknown keys are rejected.
 | `maxTasks` | int 1 to 16 | `8` | Tasks per phase (planner prompt and validation) |
 | `maxPhases` | int 1 to 10 | `5` | Phases per run; `--phases` overrides per invocation |
 | `maxTotalTokens` | positive int | 5 x `defaultBudgetTokens` | Cap on all tokens of the run, checked before each phase |
+| `reverseEngineering` | `"auto"` or `"off"` | `"auto"` | See [Reverse engineering goals](#reverse-engineering-goals) |
 | `repoMapChars` | int 2000 to 100000 | `20000` | Size of the repo map given to the planner (flat file list if it fits, else key files, a directory tree with counts and a summary line) |
 | `verify` | list of commands | `[]` | Commands (split into arguments, no shell) each implementer/tester must pass in its worktree, re-run on the integration branch; `[]` turns the gate off |
 | `verifyTimeoutMinutes` | int 1 to 60 | `10` | Timeout per verify run |

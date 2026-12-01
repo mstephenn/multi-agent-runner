@@ -12,6 +12,8 @@ const DEFAULT_TIERS: { claude: Tiers; codex: Tiers } = {
 const isOpus = (m: string | null | undefined) => !!m && /opus/i.test(m);
 
 const shape = {
+  // "auto": goals that ask to reverse engineer something are planned around the `rea` CLI when it is installed. "off" never does.
+  reverseEngineering: z.enum(["auto", "off"]).default("auto"),
   // Persist repository knowledge and include it in agent prompts.
   kbEnabled: z.boolean().default(true),
   concurrency: z.number().int().min(1).max(16).default(3),

@@ -6,7 +6,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { type Dag, type Role, type Runtime, type Tier } from "@mar/core";
 import { claudeAdapter, codexAdapter, type Adapter } from "@mar/adapters";
 import { Store, startServer } from "@mar/server";
-import { createWorkspaceWorktrees, createWorktrees, ensureMarExcluded, git, integrate as realIntegrate, planGoal, refreshKnowledge, redact, REPO_NAME, repoMap, resolveWorkspace, runDag as realRunDag, runPhases, usesSharedWorktree, workspaceRepoMap, type IntegrationOutcome, type PhasePlanArgs, type PhaseRec, type PhaseStop, type Plan, type Worktrees, type WorkspaceRepo } from "@mar/orchestrator";
+import { createWorkspaceWorktrees, createWorktrees, ensureMarExcluded, git, integrate as realIntegrate, planGoal, REA_TOOL, refreshKnowledge, redact, REPO_NAME, repoMap, resolveWorkspace, runDag as realRunDag, runPhases, usesSharedWorktree, wantsReverseEngineering, workspaceRepoMap, type IntegrationOutcome, type PhasePlanArgs, type PhaseRec, type PhaseStop, type Plan, type Worktrees, type WorkspaceRepo } from "@mar/orchestrator";
 import { effectiveMaxTotalTokens, loadConfig, loadWorkspaceConfig, type MarConfig, type RepoConfig } from "./config.js";
 import { ownershipRows, renderOwnershipWarnings, renderPhaseHeader, renderPhaseSummary, renderPlanTable, renderStop } from "./phaseOutput.js";
 import { renderAnswer, saveReports } from "./answer.js";
@@ -150,7 +150,8 @@ export function parseCli(argv: string[]): Cli {
 
 const WRITE_TOOLS = ["Read", "Glob", "Grep", "Edit", "Write", "Bash"];
 const READ_TOOLS = ["Read", "Glob", "Grep"];
-const toolsFor = (role: Role) => (role === "implementer" || role === "tester" ? WRITE_TOOLS : READ_TOOLS);
+/** `rea`: reverse engineering is on, so researchers may also run `rea` (and nothing else in the shell). */
+const toolsFor = (role: Role, rea = false) => (role === "implementer" || role === "tester" ? WRITE_TOOLS : rea && role === "researcher" ? [...READ_TOOLS, REA_TOOL] : READ_TOOLS);
 
 /** Cheap JSON-repair call: low-tier claude, read-only tools; input is redacted before it is sent. */
 export const MAX_REPAIR_INPUT = 20_000;
@@ -210,12 +211,16 @@ export interface ExecuteOpts {
   workspace?: { repos: readonly WorkspaceRepo[]; repoConfigs: Record<string, RepoConfig> };
   /** Prints progress lines (phase headers and plan tables). Default: silent. */
   log?: (line: string) => void;
+  /** Test seam: whether the `rea` CLI is installed (default: `rea --version` runs). */
+  reaInstalled?: () => Promise<boolean>;
 }
 
 export type { IntegrationOutcome };
 export interface ExecuteResult {
   runId: string; results: Record<string, string>; integration?: IntegrationOutcome;
   phases: PhaseRec[]; remaining: string; complete: boolean; stop?: PhaseStop;
+  /** Researchers were given the `rea` tool (see `reverseEngineering` in .mar.json). */
+  reverseEngineering: boolean;
 }
 
 export async function executeRun(o: ExecuteOpts): Promise<ExecuteResult> {
@@ -231,6 +236,13 @@ export async function executeRun(o: ExecuteOpts): Promise<ExecuteResult> {
     try { knowledge = refreshKnowledge(repo).kb; }
     catch (e) { log(`Knowledge refresh failed: ${redact(e instanceof Error ? e.message : String(e))}`); }
   }
+  // Reverse engineering: a goal that asks for it is planned around the `rea` CLI, when installed.
+  let rea = false;
+  if (config.reverseEngineering === "auto" && wantsReverseEngineering(goal)) {
+    rea = await (o.reaInstalled ?? (async () => (await nodeRunner(repo)("rea", ["--version"])).code === 0))();
+    log(rea ? "Note: the goal looks like reverse engineering; researchers may run the `rea` CLI." : "Note: the goal looks like reverse engineering, but the `rea` CLI is not installed (see https://github.com/morluto/rea); planning without it.");
+  }
+  const tools = (role: Role) => toolsFor(role, rea);
   const ws = o.workspace;
   // Persisted once per run (resume reads it); single-repo runs record nothing, as before.
   if (ws && !store.listEvents(runId).some((e) => e.type === "run_started"))
@@ -262,6 +274,7 @@ export async function executeRun(o: ExecuteOpts): Promise<ExecuteResult> {
         goal, repoMap: map, cwd: repo, signal: o.signal, phase: a.phase, maxTasks: a.maxTasks, previousRemaining: a.previousRemaining,
         history: a.history, useCases: a.useCases, ...(a.recovery ? { recovery: true } : {}), takenIds: a.takenIds, externalIds: a.externalIds, onUsage: a.onUsage,
         ...(ws ? { workspace: ws.repos.map((r) => r.name) } : {}),
+        ...(rea ? { reverseEngineering: true } : {}),
       };
       try { return await planGoal({ ...common, adapter: adapters.claude, model: config.plannerModel }); }
       catch (claudeError) {
@@ -293,7 +306,7 @@ export async function executeRun(o: ExecuteOpts): Promise<ExecuteResult> {
           : createWorktrees(repo, runId, { linkPaths: config.linkPaths, resolveConflicts: true, ...(ctx.baseRef ? { baseRef: ctx.baseRef } : {}) })),
         modelFor: (rt, tier: Tier) => config.tiers[rt][tier],
         fallbackRuntime: true,
-        toolsFor, concurrency: config.concurrency, defaultBudgetTokens: config.defaultBudgetTokens,
+        toolsFor: tools, concurrency: config.concurrency, defaultBudgetTokens: config.defaultBudgetTokens,
         maxAttempts: config.maxAttempts, maxRetries: config.maxRetries,
         escalateOnRetry: config.escalateOnRetry, healEnabled: config.healEnabled, unsafe: o.unsafe, signal: o.signal,
         taskTimeoutMs: config.taskTimeoutMinutes * 60_000, maxBudgetUsdPerTask: config.maxBudgetUsdPerTask,
@@ -328,11 +341,11 @@ export async function executeRun(o: ExecuteOpts): Promise<ExecuteResult> {
       onPhaseStart: (p) => {
         log(`\n${renderPhaseHeader(p.phase, p.maxPhases)}`);
         const byId = new Map(p.dag.tasks.map((t) => [t.id, t]));
-        log(renderPlanTable(p.dag.tasks, (t) => sharedOn && usesSharedWorktree(t, byId, toolsFor), { workspace: ws !== undefined }));
+        log(renderPlanTable(p.dag.tasks, (t) => sharedOn && usesSharedWorktree(t, byId, tools), { workspace: ws !== undefined }));
         if (p.remaining) log(`Remaining after this phase: ${sanitizeForTerminal(redact(p.remaining)).replace(/\s+/g, " ")}`);
       },
     });
-    return { runId, results: out.results, ...(out.integration ? { integration: out.integration } : {}), phases: out.phases, remaining: out.remaining, complete: out.complete, ...(out.stop ? { stop: out.stop } : {}) };
+    return { runId, results: out.results, ...(out.integration ? { integration: out.integration } : {}), phases: out.phases, remaining: out.remaining, complete: out.complete, reverseEngineering: rea, ...(out.stop ? { stop: out.stop } : {}) };
   } catch (e) {
     // Never leave a task `running` after an unexpected scheduler failure.
     for (const s of store.taskStatuses(runId)) if (s.status === "running") store.setTaskStatus(runId, s.task_id, "failed", "run crashed");
@@ -590,7 +603,7 @@ export async function runMain(argv: string[], deps: MainDeps = {}): Promise<numb
       const byId = new Map(p.dag.tasks.map((t) => [t.id, t]));
       const summaryRows = p.dag.tasks.map((t) => {
         const st = results[t.id] ?? status.get(t.id) ?? "not-run";
-        const noBranch = sharedOn && usesSharedWorktree(t, byId, toolsFor);
+        const noBranch = sharedOn && usesSharedWorktree(t, byId, (r) => toolsFor(r, out.reverseEngineering));
         const plain = `mar/${runId}/${t.id}`;
         const branch = noBranch ? "(shared read-only worktree, no branch)" : workspace ? `${t.repo ?? "?"}:${plain}` : plain;
         if (!noBranch) anyBranch = true;
